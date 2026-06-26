@@ -1,0 +1,576 @@
+FS5000(1)                   User Commands                   FS5000(1)
+
+NAME
+       fs5000 - Bosean FS-5000 radiation monitor: extract, decode,
+                report, live monitor, and YouTube Live broadcast
+
+SYNOPSIS
+       python fs5000.py [OPTIONS]
+
+DESCRIPTION
+       fs5000.py is a single-file instrument driver and analysis
+       platform for the Bosean FS-5000 Geiger-Muller radiation
+       monitor connected via USB (CH340 serial adapter).
+
+       It operates in five integrated stages which run in sequence
+       unless suppressed by flags:
+
+       1. EXTRACT   Pull raw binary data from the device over USB.
+       2. DECODE    Parse the proprietary binary protocol and
+                    reconstruct wall-clock timestamps.
+       3. REPORT    Write an interactive HTML document containing
+                    historical dose and rate charts.
+       4. MONITOR   Open a live-updating browser graph fed by the
+                    device ASCII stream at ~1 Hz, with spike
+                    detection, event logging, and CSV output.
+       5. BROADCAST (Optional) Relay the live chart canvas to
+                    YouTube Live via WebSocket → FFmpeg → RTMP
+                    when --stream-key is provided.
+
+       Stages 1-3 run once at startup. Stage 4 runs until Ctrl+C.
+       Stage 5 is activated in the browser by clicking GO LIVE.
+
+REQUIREMENTS
+       Python 3.10 or later (required for X | Y type hints)
+       pyserial        pip install pyserial
+       ffmpeg          Required only for --stream-key broadcast.
+                       Windows:  winget install ffmpeg
+                       Debian:   apt install ffmpeg
+                       macOS:    brew install ffmpeg
+       CH340 driver    Required on Windows. Download from the
+                       manufacturer or use the signed driver
+                       distributed with the device.
+
+OPTIONS
+   Port and device
+       --port PORT
+              Serial port the FS-5000 is connected to.
+              Examples: COM3 (Windows), /dev/ttyUSB0 (Linux),
+                        /dev/cu.usbserial-0001 (macOS).
+              If omitted, the script auto-detects by scanning for
+              a CH340 adapter (VID 0x1A86, PID 0x7523). If the
+              auto-detect fails, all available ports are printed
+              and the script exits.
+
+   Input mode (mutually exclusive; default is live extraction)
+       --load-dir DIR
+              Skip USB extraction entirely. Load the most recent
+              set of *.bin files found in DIR and proceed directly
+              to decode, report, and monitor stages.
+              Useful for re-analysing a previous session without
+              the device connected.
+
+       --no-extract
+              Skip USB extraction. Load *.bin files from the
+              directory specified by --out (the current directory
+              if --out is not given). Equivalent to
+              --load-dir with the output directory as the source.
+
+   Output control
+       --out DIR
+              Directory for all output files. Created if it does
+              not exist. Default: current working directory.
+
+              Files written:
+                fs5000_report_TIMESTAMP.html
+                live_TIMESTAMP.csv
+                dose_curve_TIMESTAMP.csv
+                rate_live_TIMESTAMP.csv
+                rate_hist_TIMESTAMP.csv
+                spikes_TIMESTAMP.txt
+                get_version_TIMESTAMP.bin
+                get_dose_TIMESTAMP.bin
+                dose_curve_TIMESTAMP.bin
+                rate_curve_TIMESTAMP.bin
+                read_alarms_TIMESTAMP.bin
+                live_sample_TIMESTAMP.bin
+
+       --report-only
+              Run extraction and decoding, write the historical
+              HTML report and CSV files, open the report in the
+              default browser, then exit without starting the
+              live monitor or HTTP server.
+
+   Spike detection
+       --spike-threshold N
+              Dose rate in uSv/h above which a reading is
+              classified as a spike. Default: 1.0.
+              The browser shows a red alert banner and the
+              terminal prints a SPIKE marker whenever this
+              threshold is exceeded.
+
+       --spike-end N
+              Dose rate in uSv/h at or below which an active
+              spike is considered to have ended, triggering the
+              post-spike capture window. Default: 0.35.
+              Must be less than --spike-threshold.
+
+       --pre S
+              Number of records to retain as pre-spike context
+              when a spike is logged. At ~1 Hz this is
+              approximately equal to seconds. Default: 30.
+
+       --post S
+              Seconds of post-spike data to capture after the
+              rate falls below --spike-end before finalising
+              the spike event record. Default: 60.
+
+   Network ports
+       --live-port PORT
+              TCP port for the local HTTP server that serves the
+              live monitor page and /live JSON endpoint.
+              Default: 8765.
+              Browser URL: http://localhost:PORT/
+
+       --ws-port PORT
+              TCP port for the WebSocket server that accepts the
+              browser MediaRecorder stream and pipes it to FFmpeg.
+              Only bound when --stream-key is provided.
+              Default: 8766.
+
+   YouTube Live broadcast
+       --stream-key KEY
+              YouTube Live stream key obtained from
+              YouTube Studio → Go Live → Stream → Stream key.
+              When provided:
+                - A GO LIVE button appears in the browser UI.
+                - A WebSocket server is started on --ws-port.
+                - Clicking GO LIVE captures the live chart canvas
+                  at 30 fps, sends WebM chunks over WebSocket to
+                  the Python relay, which pipes them to FFmpeg,
+                  which transcodes and pushes an RTMP stream to
+                  rtmp://a.rtmp.youtube.com/live2/KEY.
+              FFmpeg must be on PATH. The stream key is not
+              validated locally; an invalid key causes FFmpeg to
+              exit and [FFMPEG] error lines are printed to the
+              terminal.
+
+   Console output
+       --quiet
+              Suppress the per-reading console display line
+              (timestamp, dose rate, CPM bar). Spike events are
+              still printed regardless of this flag.
+
+EXIT STATUS
+       0      Normal exit (Ctrl+C during live monitor, or
+              --report-only completed successfully).
+       1      Fatal error: no serial ports found, pyserial not
+              installed, or --ws-port already in use.
+
+EXAMPLES
+   Basic usage
+       # Full run: auto-detect device, extract, report, monitor
+       python fs5000.py
+
+       # Specify port explicitly
+       python fs5000.py --port COM3
+       python fs5000.py --port /dev/ttyUSB0
+
+       # Write all output to a dated directory
+       python fs5000.py --out C:\radiation_logs\2026-06-25
+
+   Extraction and report only
+       # Pull data and write HTML report; do not start live monitor
+       python fs5000.py --report-only
+
+       # Same, with explicit port and output directory
+       python fs5000.py --port COM4 --report-only --out D:\logs
+
+   Re-analysis without device
+       # Reload the most recent .bin files in the current directory
+       python fs5000.py --no-extract
+
+       # Reload from a specific directory
+       python fs5000.py --load-dir C:\radiation_logs\2026-06-25
+
+       # Reload and write report only, no live monitor
+       python fs5000.py --load-dir C:\radiation_logs\2026-06-25 \
+                        --report-only
+
+   Spike threshold tuning
+       # Lower threshold: flag anything above 0.5 uSv/h
+       python fs5000.py --spike-threshold 0.5 --spike-end 0.2
+
+       # Higher threshold: only flag clear anomalies
+       python fs5000.py --spike-threshold 2.0 --spike-end 0.5
+
+       # Extended pre and post context windows
+       python fs5000.py --spike-threshold 1.0 \
+                        --pre 60 --post 120
+
+   Custom network ports
+       # Avoid conflict with another service on 8765
+       python fs5000.py --live-port 9000
+
+       # Custom ports for both HTTP and WebSocket servers
+       python fs5000.py --live-port 9000 --ws-port 9001 \
+                        --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+   YouTube Live broadcast
+       # Enable broadcast button in browser
+       python fs5000.py --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+       # Full specification
+       python fs5000.py \
+           --port COM3 \
+           --out C:\radiation_logs \
+           --spike-threshold 1.0 \
+           --spike-end 0.35 \
+           --pre 30 \
+           --post 60 \
+           --live-port 8765 \
+           --ws-port 8766 \
+           --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+       # Re-analyse existing data and broadcast live monitor
+       python fs5000.py \
+           --load-dir C:\radiation_logs\2026-06-25 \
+           --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+   Quiet mode
+       # Suppress per-reading console output (useful when logging
+       # to file or running in a service wrapper)
+       python fs5000.py --quiet
+       python fs5000.py --quiet --out /var/log/radiation
+
+   Combined flags
+       # Load existing bins, report only, quiet (batch re-export)
+       python fs5000.py --no-extract --report-only --quiet \
+                        --out /var/log/radiation
+
+       # Live monitor on non-default port, quiet, spike tuned
+       python fs5000.py --port /dev/ttyUSB0 \
+                        --live-port 9100 \
+                        --spike-threshold 0.8 \
+                        --spike-end 0.25 \
+                        --pre 45 --post 90 \
+                        --quiet \
+                        --out /var/log/radiation
+
+OUTPUT FILES
+       fs5000_report_TIMESTAMP.html
+              Self-contained interactive HTML document with two
+              Chart.js charts: cumulative dose (ring buffer tail,
+              ~4.5 days at 455s interval) and live dose rate
+              (1-second resolution capture window). Opens
+              automatically in the default browser on completion.
+
+       live_TIMESTAMP.csv
+              Appended in real time during the live monitor.
+              Columns: wall_time, dose_rate_uSvh, dose_uSv, cpm.
+
+       dose_curve_TIMESTAMP.csv
+              Decoded cumulative dose history.
+              Columns: timestamp, dose_uSv, raw.
+
+       rate_live_TIMESTAMP.csv
+              Decoded 1-second rate buffer from the extraction.
+              Columns: timestamp, elapsed_s, dose_rate_uSvh, raw.
+
+       rate_hist_TIMESTAMP.csv
+              Decoded 10-minute historical rate buffer.
+              Columns: timestamp, dose_rate_uSvh, raw.
+              Note: values may be artefacts of clock-reset
+              corruption (see NOTES).
+
+       spikes_TIMESTAMP.txt
+              Human-readable spike event log. Rewritten on each
+              new spike event. Contains start time, peak value,
+              duration, record count, and a full ASCII timeline
+              bar chart for each event.
+
+       *.bin  Raw device responses, one file per command. Retained
+              for forensic re-analysis with --load-dir.
+
+TIMESTAMP FORMAT
+       TIMESTAMP in all filenames is YYYYMMDD_HHMMSS in local
+       time, set once at script startup and shared across all
+       files written in that session.
+
+LIVE MONITOR BROWSER UI
+       The live monitor page is served at http://localhost:PORT/
+       and auto-opens in the default browser.
+
+       Stat boxes (top row):
+         Current Rate    Most recent dose rate reading in uSv/h.
+                         Green < 0.35, orange >= 0.35, red >= threshold.
+         Session Peak    Highest reading since monitor started.
+         Session Avg     Running mean of all readings.
+         CPM             Counts per minute reported by device.
+         Dose            Cumulative session dose in uSv.
+         Spike Events    Count of completed spike events.
+         Records         Total readings received this session.
+
+       Chart:
+         Rolling 10-minute window (600 records at ~1 Hz).
+         Green line: dose rate.
+         Red dashed: spike threshold.
+         Orange dashed: background high (0.35 uSv/h).
+         Green dashed: background low (0.05 uSv/h).
+         Y-axis auto-scales to 120% of the visible maximum.
+
+       Spike banner:
+         Red banner appears when rate crosses --spike-threshold
+         and clears when rate returns below BG_HIGH (0.35).
+
+       Broadcast bar (visible only with --stream-key):
+         GO LIVE button: starts canvas capture and WebSocket
+           connection to the Python relay, then MediaRecorder
+           encodes at 2.5 Mbps and sends 1-second WebM chunks.
+         STOP BROADCAST: stops the recorder and closes the
+           WebSocket; FFmpeg finalises and disconnects from RTMP.
+         Elapsed timer: HH:MM:SS or MM:SS since broadcast start.
+
+BROADCAST PIPELINE
+       Browser canvas (30 fps)
+         → MediaRecorder (video/webm;codecs=h264 or vp8)
+         → WebSocket (binary ArrayBuffer chunks, 1s timeslice)
+         → Python StreamRelay (ws://localhost:WS_PORT/)
+         → FFmpeg stdin (pipe:0)
+         → libx264 transcode (veryfast, zerolatency)
+             2500k video + 128k AAC audio (silence)
+             keyframe interval 60 frames (2s at 30fps)
+         → FLV mux
+         → RTMP push to rtmp://a.rtmp.youtube.com/live2/KEY
+
+       End-to-end latency: 8-15 seconds (MediaRecorder 1s chunks
+       + FFmpeg buffer + YouTube ingestion buffer).
+
+       FFmpeg output is logged to the terminal prefixed [FFMPEG].
+       The relay accepts one connection at a time; clicking GO LIVE
+       a second time after stopping reconnects for a new segment.
+
+PROTOCOL NOTES
+       The FS-5000 communicates at 115200 8N1 over the CH340 USB
+       serial adapter (VID 0x1A86, PID 0x7523).
+
+       Framing: AA <length> <payload> <checksum> 55
+         Checksum: sum of all bytes from AA through end of
+         payload, modulo 256.
+
+       Historical data records: 8 bytes big-endian
+         uint32  device timestamp (seconds since power-on)
+         uint16  padding 0x0000
+         uint16  value (dose * 1000 for uSv, rate * 100 for uSv/h)
+
+       Live ASCII stream (cmd 0x0E 0x01):
+         DR:0.18uSv/h;D:58.1uSv;CPS:0001;CPM:000021;AVG:0.13uSv/h
+
+       Timestamp reconstruction:
+         Device timestamps are seconds since first power-on with
+         no RTC synchronisation. Wall-clock times are reconstructed
+         by anchoring the last record of each session to a known
+         extraction time (2026-03-24T21:24:59Z) and applying a
+         constant offset to all earlier records.
+
+NOTES
+       Historical rate corruption
+         The 10-minute historical rate buffer frequently contains
+         values of 10-67 uSv/h that are inconsistent with the live
+         capture. These are quantised in multiples of 2.56, a
+         signature of integer overflow from device clock resets,
+         not real radiation events. They are decoded into
+         rate_hist_TIMESTAMP.csv but excluded from the HTML report.
+
+       Ring buffer depth
+         At 455s per dose record the device stores approximately
+         4.5 days of dose history. Older records are silently
+         overwritten. Extract regularly to preserve data.
+
+       Port conflicts
+         If --live-port or --ws-port are already bound by another
+         process the script will raise OSError on bind. Use
+         netstat -ano (Windows) or ss -tlnp (Linux) to identify
+         the conflicting process.
+
+       YouTube stream setup
+         The stream must be pre-configured in YouTube Studio
+         (Go Live → Stream tab) before starting the broadcast.
+         Set encoding to Variable Bitrate, resolution to match
+         your display, and latency to Normal or Low. The stream
+         key persists across sessions unless regenerated.
+
+       Browser compatibility
+         canvas.captureStream() and MediaRecorder are supported
+         in Chrome 51+, Edge 79+, and Firefox 25+. Safari does
+         not support MediaRecorder with H.264 in all versions;
+         the script falls back to VP8 automatically.
+
+       Python version
+         The X | Y union type hint syntax (e.g. int | None)
+         requires Python 3.10 or later. On Python 3.9 replace
+         these annotations with Optional[X] from typing, or
+         remove them entirely.
+
+FILES
+       fs5000.py          The script itself. No installation
+                          required beyond pip install pyserial.
+
+AUTHOR
+       Christopher T. Williams
+
+SEE ALSO
+       pyserial(3), ffmpeg(1), MediaRecorder API (MDN Web Docs)
+       YouTube Live streaming API documentation:
+         https://developers.google.com/youtube/v3/live/getting-started
+         #test#No device needed, no ports, no browser dependency on a live serial stream. 
+#It loads the .bin files already in the current directory, 
+#runs the full decode pipeline with the correct epoch, writes the HTML report, 
+#and opens it. If the decode and timestamp reconstruction are working correctly you'll 
+#see the charts populate. 
+#That's the fastest end-to-end validation of everything fixed.
+python fs5000.py --no-extract --report-only --extraction-time 2026-03-24T21:24:59Z --load-dir .
+#test dump
+python fs5000.py --port COM3 --out C:\radiation_logs\2026-06-25
+
+#auto detect CCOM port
+python fs5000.py --out C:\radiation_logs\2026-06-25
+
+# ── BASIC EXTRACTION ────────────────────────────────────────────────────────
+
+# Auto-detect device, full run (extract → decode → report → monitor)
+python fs5000.py
+
+# Specify port explicitly
+python fs5000.py --port COM3
+python fs5000.py --port /dev/ttyUSB0
+python fs5000.py --port /dev/cu.usbserial-0001
+
+# Write all output to a specific directory
+python fs5000.py --out C:\radiation_logs
+python fs5000.py --port COM3 --out C:\radiation_logs\2026-06-25
+
+# Extract and report only — no live monitor
+python fs5000.py --report-only
+python fs5000.py --port COM3 --report-only --out C:\radiation_logs
+
+# ── RE-ANALYSIS (no device needed) ──────────────────────────────────────────
+
+# Load most recent .bin files from a specific directory
+python fs5000.py --load-dir C:\radiation_logs\2026-03-24
+
+# Load and provide original extraction time for correct timestamps
+python fs5000.py --load-dir C:\radiation_logs\2026-03-24 \
+                 --extraction-time 2026-03-24T21:24:59Z
+
+# Load, correct timestamps, report only
+python fs5000.py --load-dir C:\radiation_logs\2026-03-24 \
+                 --extraction-time 2026-03-24T21:24:59Z \
+                 --report-only
+
+# Load from the current output directory (bins already there)
+python fs5000.py --no-extract
+python fs5000.py --no-extract --extraction-time 2026-03-24T21:24:59Z
+python fs5000.py --no-extract --extraction-time 2026-03-24T21:24:59Z --report-only
+
+# ── SPIKE THRESHOLD TUNING ───────────────────────────────────────────────────
+
+# Lower threshold — flag anything above 0.5 uSv/h
+python fs5000.py --spike-threshold 0.5 --spike-end 0.2
+
+# Higher threshold — only flag clear anomalies
+python fs5000.py --spike-threshold 2.0 --spike-end 0.5
+
+# Extended pre and post context windows
+python fs5000.py --spike-threshold 1.0 --pre 60 --post 120
+
+# Tuned threshold with port and output directory
+python fs5000.py --port COM3 \
+                 --out C:\radiation_logs \
+                 --spike-threshold 0.8 \
+                 --spike-end 0.25 \
+                 --pre 45 \
+                 --post 90
+
+# ── NETWORK PORTS ────────────────────────────────────────────────────────────
+
+# Custom HTTP port for live graph
+python fs5000.py --live-port 9000
+
+# Custom HTTP and WebSocket ports
+python fs5000.py --live-port 9000 --ws-port 9001
+
+# ── YOUTUBE LIVE BROADCAST ───────────────────────────────────────────────────
+
+# Enable GO LIVE button (get key from YouTube Studio → Go Live → Stream)
+python fs5000.py --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# Broadcast with explicit port and output directory
+python fs5000.py --port COM3 \
+                 --out C:\radiation_logs \
+                 --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# Broadcast with non-default ports
+python fs5000.py --stream-key xxxx-xxxx-xxxx-xxxx-xxxx \
+                 --live-port 8765 \
+                 --ws-port 8766
+
+# Re-analyse existing data and broadcast live monitor
+python fs5000.py --load-dir C:\radiation_logs\2026-03-24 \
+                 --extraction-time 2026-03-24T21:24:59Z \
+                 --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# ── QUIET MODE ───────────────────────────────────────────────────────────────
+
+# Suppress per-reading console output
+python fs5000.py --quiet
+python fs5000.py --port COM3 --quiet --out C:\radiation_logs
+
+# Quiet with spike tuning (spikes still print regardless)
+python fs5000.py --quiet --spike-threshold 0.5 --spike-end 0.2
+
+# ── COMBINED / FULL SPECIFICATION ────────────────────────────────────────────
+
+# Everything specified — live extraction
+python fs5000.py \
+    --port COM3 \
+    --out C:\radiation_logs \
+    --spike-threshold 1.0 \
+    --spike-end 0.35 \
+    --pre 30 \
+    --post 60 \
+    --live-port 8765 \
+    --ws-port 8766 \
+    --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# Everything specified — re-analysis
+python fs5000.py \
+    --load-dir C:\radiation_logs\2026-03-24 \
+    --extraction-time 2026-03-24T21:24:59Z \
+    --out C:\radiation_logs\reanalysis \
+    --spike-threshold 1.0 \
+    --spike-end 0.35 \
+    --pre 30 \
+    --post 60 \
+    --live-port 8765 \
+    --ws-port 8766 \
+    --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# Batch re-export: load bins, report only, quiet
+python fs5000.py \
+    --no-extract \
+    --report-only \
+    --quiet \
+    --extraction-time 2026-03-24T21:24:59Z \
+    --out C:\radiation_logs
+
+# Linux service wrapper — quiet, fixed port, auto-detect device
+python fs5000.py \
+    --quiet \
+    --live-port 8765 \
+    --out /var/log/radiation
+
+# Linux service with broadcast
+python fs5000.py \
+    --port /dev/ttyUSB0 \
+    --quiet \
+    --live-port 8765 \
+    --ws-port 8766 \
+    --out /var/log/radiation \
+    --stream-key xxxx-xxxx-xxxx-xxxx-xxxx
+
+# ── HELP ─────────────────────────────────────────────────────────────────────
+
+python fs5000.py --help
+
+FS5000(1)                   2026-06-25                      FS5000(1)
